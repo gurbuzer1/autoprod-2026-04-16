@@ -33,11 +33,13 @@ export async function POST(
     }
 
     if (unembbedded && unembbedded.length > 0) {
-      const embedItems = unembbedded.map((row) => ({
-        id: row.id as string,
-        text: row.raw_text as string,
-      }));
-      const embedIds = embedItems.map((i) => i.id);
+      const embedItems = (unembbedded as { id: string; raw_text: string }[]).map(
+        (row) => ({
+          id: row.id,
+          text: row.raw_text,
+        })
+      );
+      const embedIds = embedItems.map((i: { id: string }) => i.id);
 
       await batchEmbedAndStore(projectId, embedIds, embedItems);
     }
@@ -61,10 +63,12 @@ export async function POST(
       return NextResponse.json({ ok: true, themes: 0 });
     }
 
-    const clusterItems = allItems.map((row) => ({
-      id: row.id as string,
-      text: row.raw_text as string,
-    }));
+    const clusterItems = (allItems as { id: string; raw_text: string }[]).map(
+      (row) => ({
+        id: row.id,
+        text: row.raw_text,
+      })
+    );
 
     // ── 3. Cluster feedback into themes ───────────────────────────────────────
     const themes = await clusterFeedbackWithGPT(clusterItems);
@@ -117,13 +121,13 @@ export async function POST(
     console.error(`[analyze] project=${projectId} FAILED:`, message);
 
     // Best-effort: record error state
-    await supabase
+    const { error: errStateErr } = await supabase
       .from("projects")
       .update({ processing_status: "error", error_message: message })
-      .eq("id", projectId)
-      .then(({ error }) => {
-        if (error) console.error("[analyze] Failed to set error state:", error.message);
-      });
+      .eq("id", projectId);
+    if (errStateErr) {
+      console.error("[analyze] Failed to set error state:", errStateErr.message);
+    }
 
     return NextResponse.json({ error: message }, { status: 500 });
   }
