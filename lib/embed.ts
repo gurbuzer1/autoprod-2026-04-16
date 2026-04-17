@@ -4,6 +4,7 @@ import { createServiceRoleClient } from "@/lib/supabase/server";
 const EMBEDDING_MODEL = "text-embedding-3-small";
 const EMBEDDING_DIMS = 1536;
 const BATCH_CHAR_LIMIT = 30_000;
+const EMBED_CALL_TIMEOUT_MS = 30_000;
 
 interface EmbedItem {
   id: string;
@@ -64,11 +65,14 @@ export async function batchEmbedAndStore(
   for (const batch of batches) {
     const texts = batch.map((item) => item.text);
 
-    const response = await openai.embeddings.create({
-      model: EMBEDDING_MODEL,
-      input: texts,
-      dimensions: EMBEDDING_DIMS,
-    });
+    const response = await openai.embeddings.create(
+      {
+        model: EMBEDDING_MODEL,
+        input: texts,
+        dimensions: EMBEDDING_DIMS,
+      },
+      { timeout: EMBED_CALL_TIMEOUT_MS }
+    );
 
     const updates = batch.map((item, idx) => ({
       id: item.id,

@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { createServerClient } from "@/lib/supabase/server";
-import { getAuthenticatedUser } from "@/lib/auth";
+import { getAuthContext } from "@/lib/auth";
 
 const createProjectSchema = z.object({
   name: z
@@ -14,8 +13,7 @@ const createProjectSchema = z.object({
 // GET /api/projects — list all projects for the authenticated user
 export async function GET(request: NextRequest) {
   try {
-    const user = await getAuthenticatedUser(request);
-    const supabase = await createServerClient();
+    const { user, supabase } = await getAuthContext(request);
 
     const { data, error } = await supabase
       .from("projects")
@@ -45,7 +43,7 @@ export async function GET(request: NextRequest) {
 // POST /api/projects — create a new project
 export async function POST(request: NextRequest) {
   try {
-    const user = await getAuthenticatedUser(request);
+    const { user, supabase } = await getAuthContext(request);
 
     let body: unknown;
     try {
@@ -64,8 +62,6 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     }
-
-    const supabase = await createServerClient();
 
     const { data, error } = await supabase
       .from("projects")

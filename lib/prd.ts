@@ -3,6 +3,7 @@ import { getOpenAIClient } from "@/lib/openai";
 const MODEL = "gpt-4o";
 const MAX_FEEDBACK_SAMPLES = 10;
 const MAX_SAMPLE_CHARS = 300;
+const PRD_CALL_TIMEOUT_MS = 45_000;
 
 const PRD_SYSTEM_PROMPT = `You are a senior product manager writing a PRD snippet.
 Return a JSON object — no other text.
@@ -60,15 +61,18 @@ Summary: ${theme.summary}
 Feedback samples:
 ${samples}`;
 
-  const response = await openai.chat.completions.create({
-    model: MODEL,
-    response_format: { type: "json_object" },
-    messages: [
-      { role: "system", content: PRD_SYSTEM_PROMPT },
-      { role: "user", content: userContent },
-    ],
-    temperature: 0.4,
-  });
+  const response = await openai.chat.completions.create(
+    {
+      model: MODEL,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: PRD_SYSTEM_PROMPT },
+        { role: "user", content: userContent },
+      ],
+      temperature: 0.4,
+    },
+    { timeout: PRD_CALL_TIMEOUT_MS }
+  );
 
   const raw = response.choices[0].message.content ?? "{}";
   const parsed = JSON.parse(raw) as PRDResponse;

@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createServerClient } from "@/lib/supabase/server";
-import { getAuthenticatedUser } from "@/lib/auth";
+import { getAuthContext } from "@/lib/auth";
 
 // GET /api/projects/[id]/status — poll project processing status
 export async function GET(
@@ -8,8 +7,7 @@ export async function GET(
   { params }: { params: { id: string } }
 ) {
   try {
-    const user = await getAuthenticatedUser(request);
-    const supabase = await createServerClient();
+    const { user, supabase } = await getAuthContext(request);
     const { id: projectId } = params;
 
     const { data: project, error: projectError } = await supabase

@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { createServerClient } from "@/lib/supabase/server";
-import { getAuthenticatedUser } from "@/lib/auth";
+import { getAuthContext } from "@/lib/auth";
 import { env } from "@/lib/env";
 
 const feedbackItemSchema = z.object({
@@ -25,8 +24,7 @@ export async function POST(
   { params }: { params: { id: string } }
 ) {
   try {
-    const user = await getAuthenticatedUser(request);
-    const supabase = await createServerClient();
+    const { user, supabase } = await getAuthContext(request);
     const { id: projectId } = params;
 
     // Verify project ownership

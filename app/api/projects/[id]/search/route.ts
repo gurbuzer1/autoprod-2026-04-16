@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { createServerClient } from "@/lib/supabase/server";
-import { getAuthenticatedUser } from "@/lib/auth";
+import { getAuthContext } from "@/lib/auth";
 import { getOpenAIClient } from "@/lib/openai";
 
 const searchBodySchema = z.object({
@@ -14,6 +13,7 @@ const searchBodySchema = z.object({
 
 const EMBEDDING_MODEL = "text-embedding-3-small";
 const EMBEDDING_DIMS = 1536;
+const EMBEDDING_TIMEOUT_MS = 15_000;
 
 // POST /api/projects/[id]/search — semantic similarity search over feedback items
 export async function POST(
@@ -21,8 +21,7 @@ export async function POST(
   { params }: { params: { id: string } }
 ) {
   try {
-    const user = await getAuthenticatedUser(request);
-    const supabase = await createServerClient();
+    const { user, supabase } = await getAuthContext(request);
     const { id: projectId } = params;
 
     // Verify project ownership
@@ -57,11 +56,14 @@ export async function POST(
 
     // Embed the query
     const openai = getOpenAIClient();
-    const embeddingResponse = await openai.embeddings.create({
-      model: EMBEDDING_MODEL,
-      input: query,
-      dimensions: EMBEDDING_DIMS,
-    });
+    const embeddingResponse = await openai.embeddings.create(
+      {
+        model: EMBEDDING_MODEL,
+        input: query,
+        dimensions: EMBEDDING_DIMS,
+      },
+      { timeout: EMBEDDING_TIMEOUT_MS }
+    );
 
     const queryEmbedding = embeddingResponse.data[0].embedding;
 

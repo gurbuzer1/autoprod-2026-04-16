@@ -3,6 +3,8 @@ import { getOpenAIClient } from "@/lib/openai";
 const WINDOW_SIZE = 50;
 const OVERLAP = 10;
 const MODEL = "gpt-4o";
+const CLUSTER_CALL_TIMEOUT_MS = 45_000;
+const MAX_CONCURRENT_WINDOWS = 3;
 
 export interface Theme {
   label: string;
@@ -72,18 +74,21 @@ async function clusterWindow(
     items.map((item) => ({ id: item.id, text: item.text }))
   );
 
-  const response = await openai.chat.completions.create({
-    model: MODEL,
-    response_format: { type: "json_object" },
-    messages: [
-      { role: "system", content: CLUSTER_SYSTEM_PROMPT },
-      {
-        role: "user",
-        content: `Cluster the following feedback items:\n${userContent}`,
-      },
-    ],
-    temperature: 0.3,
-  });
+  const response = await openai.chat.completions.create(
+    {
+      model: MODEL,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: CLUSTER_SYSTEM_PROMPT },
+        {
+          role: "user",
+          content: `Cluster the following feedback items:\n${userContent}`,
+        },
+      ],
+      temperature: 0.3,
+    },
+    { timeout: CLUSTER_CALL_TIMEOUT_MS }
+  );
 
   const raw = response.choices[0].message.content ?? "{}";
   const parsed = JSON.parse(raw) as ClusterResponse;
@@ -103,18 +108,21 @@ async function consolidateThemes(allThemes: Theme[]): Promise<Theme[]> {
 
   const userContent = JSON.stringify({ themes: allThemes });
 
-  const response = await openai.chat.completions.create({
-    model: MODEL,
-    response_format: { type: "json_object" },
-    messages: [
-      { role: "system", content: CONSOLIDATE_SYSTEM_PROMPT },
-      {
-        role: "user",
-        content: `Consolidate these themes from multiple analysis windows:\n${userContent}`,
-      },
-    ],
-    temperature: 0.3,
-  });
+  const response = await openai.chat.completions.create(
+    {
+      model: MODEL,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: CONSOLIDATE_SYSTEM_PROMPT },
+        {
+          role: "user",
+          content: `Consolidate these themes from multiple analysis windows:\n${userContent}`,
+        },
+      ],
+      temperature: 0.3,
+    },
+    { timeout: CLUSTER_CALL_TIMEOUT_MS }
+  );
 
   const raw = response.choices[0].message.content ?? "{}";
   const parsed = JSON.parse(raw) as ClusterResponse;
@@ -126,42 +134,119 @@ async function consolidateThemes(allThemes: Theme[]): Promise<Theme[]> {
   return parsed.themes;
 }
 
+async function runWithLimit<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let cursor = 0;
+
+  async function worker() {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      results[idx] = await fn(items[idx]);
+    }
+  }
+
+  const concurrency = Math.min(limit, items.length);
+  const running: Promise<void>[] = [];
+  for (let i = 0; i < concurrency; i++) running.push(worker());
+  await Promise.all(running);
+  return results;
+}
+
+/**
+ * Scrubs themes returned by GPT to protect against hallucinated IDs and
+ * guarantee each input item ends up in at most one theme.
+ *
+ * - Drops any source_ids not present in the input set.
+ * - Drops duplicate IDs (keeps first occurrence across themes).
+ * - Recomputes item_count.
+ * - Drops themes whose source_ids becomes empty after scrubbing.
+ * - Appends unassigned input items to a synthetic "Unclassified" theme so
+ *   no feedback is silently lost.
+ */
+function scrubThemes(
+  themes: Theme[],
+  validIds: Set<string>
+): Theme[] {
+  const seen = new Set<string>();
+  const scrubbed: Theme[] = [];
+
+  for (const theme of themes) {
+    const ids = Array.isArray(theme.source_ids) ? theme.source_ids : [];
+    const clean: string[] = [];
+    for (const id of ids) {
+      if (typeof id !== "string") continue;
+      if (!validIds.has(id)) continue;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      clean.push(id);
+    }
+    if (clean.length === 0) continue;
+    scrubbed.push({
+      label: theme.label,
+      summary: theme.summary,
+      source_ids: clean,
+      item_count: clean.length,
+    });
+  }
+
+  const unassigned: string[] = [];
+  validIds.forEach((id) => {
+    if (!seen.has(id)) unassigned.push(id);
+  });
+  if (unassigned.length > 0) {
+    console.warn(
+      `[cluster] ${unassigned.length} feedback items were not assigned by GPT — grouping as Unclassified`
+    );
+    scrubbed.push({
+      label: "Unclassified",
+      summary:
+        "Feedback that did not fit cleanly into any theme surfaced by the clustering pass.",
+      source_ids: unassigned,
+      item_count: unassigned.length,
+    });
+  }
+
+  return scrubbed;
+}
+
 /**
  * Clusters feedback items into themes using GPT-4o.
  * For >50 items, uses sliding windows of 50 with 10-item overlap,
  * then runs a consolidation pass to merge duplicate themes.
- *
- * @param items - Array of { id, text } feedback items
- * @returns Array of Theme objects
  */
 export async function clusterFeedbackWithGPT(
   items: { id: string; text: string }[]
 ): Promise<Theme[]> {
   if (items.length === 0) return [];
 
+  const validIds = new Set(items.map((i) => i.id));
+
   if (items.length <= WINDOW_SIZE) {
-    return clusterWindow(items);
+    const themes = await clusterWindow(items);
+    return scrubThemes(themes, validIds);
   }
 
-  // Build sliding windows
   const windows: { id: string; text: string }[][] = [];
   let start = 0;
-
   while (start < items.length) {
     const end = Math.min(start + WINDOW_SIZE, items.length);
     windows.push(items.slice(start, end));
-
     if (end === items.length) break;
     start += WINDOW_SIZE - OVERLAP;
   }
 
   console.log(
-    `[cluster] ${items.length} items → ${windows.length} windows (size=${WINDOW_SIZE}, overlap=${OVERLAP})`
+    `[cluster] ${items.length} items → ${windows.length} windows (size=${WINDOW_SIZE}, overlap=${OVERLAP}, concurrency=${MAX_CONCURRENT_WINDOWS})`
   );
 
-  // Cluster each window in parallel
-  const windowThemes = await Promise.all(
-    windows.map((window) => clusterWindow(window))
+  const windowThemes = await runWithLimit(
+    windows,
+    MAX_CONCURRENT_WINDOWS,
+    (window) => clusterWindow(window)
   );
 
   const flatThemes = windowThemes.flat();
@@ -169,9 +254,8 @@ export async function clusterFeedbackWithGPT(
     `[cluster] ${flatThemes.length} raw themes → running consolidation`
   );
 
-  // Consolidate across windows
   const consolidated = await consolidateThemes(flatThemes);
   console.log(`[cluster] Consolidated to ${consolidated.length} final themes`);
 
-  return consolidated;
+  return scrubThemes(consolidated, validIds);
 }

@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createServerClient } from "@/lib/supabase/server";
 import { createServiceRoleClient } from "@/lib/supabase/server";
-import { getAuthenticatedUser } from "@/lib/auth";
+import { getAuthContext } from "@/lib/auth";
 import { generatePRDSnippet } from "@/lib/prd";
 
 // POST /api/projects/[id]/themes/[themeId]/generate-prd
@@ -11,8 +10,7 @@ export async function POST(
   { params }: { params: { id: string; themeId: string } }
 ) {
   try {
-    const user = await getAuthenticatedUser(request);
-    const supabase = await createServerClient();
+    const { user, supabase } = await getAuthContext(request);
     const { id: projectId, themeId } = params;
 
     // Verify project ownership
